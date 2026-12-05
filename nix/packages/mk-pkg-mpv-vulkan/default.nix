@@ -100,9 +100,11 @@ let
   #
   # It also moves the Vulkan route to FFmpeg 8.1.3 (isolated mk-pkg-ffmpeg8;
   # the shared 7.0.2 package stays for the OpenGL build).
+  # `gplfull`: GPL libavfilter (loudnorm/eq/hue/unsharp/...) + every decoder.
+  # TrollStore/self-use only — the resulting bundle is GPLv3.
   ffmpeg = callPackage ../mk-pkg-ffmpeg8/default.nix {
     variant = "video";
-    flavor = "default";
+    flavor = "gplfull";
   };
   libplacebo = callPackage ../mk-pkg-libplacebo360/default.nix { };
   uchardet = callPackage ../mk-pkg-uchardet/default.nix { };
@@ -266,7 +268,10 @@ pkgs.stdenvNoCC.mkDerivation {
     export PKG_CONFIG_PATH="${vulkanSdk}/lib/pkgconfig:$PKG_CONFIG_PATH"
 
     DISABLE_ALL_OPTIONS=(
-      -Dgpl=false -Dcplayer=false -Dlibmpv=false -Dbuild-date=false
+      # mpv's own GPL sources (vo_x11/vo_vdpau/ao_jack/...) are not built on
+      # iOS, but keep it on so `List of enabled features` reports `gpl` and
+      # matches the GPL libavfilter we now link against.
+      -Dgpl=true -Dcplayer=false -Dlibmpv=false -Dbuild-date=false
       -Dtests=false -Dfuzzers=false
 
       -Dcdda=disabled -Dcplugins=disabled -Ddvbin=disabled -Ddvdnav=disabled

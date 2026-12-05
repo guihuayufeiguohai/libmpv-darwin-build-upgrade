@@ -320,6 +320,65 @@ video_encodersgpl_options = [
     '--enable-gpl'
 ]
 
+# GPL filters + every decoder FFmpeg ships, no encoders.
+#
+# Why: loudnorm / alimiter / acompressor / bass / treble / hue / eq / unsharp /
+# hqdn3d / boxblur / colorbalance / colorlevels / delogo / histeq all live in
+# FFmpeg's GPL-only libavfilter sources, so they simply do not exist unless
+# configure is given --enable-gpl. mpv's own `-Dgpl` flag is unrelated: it only
+# gates mpv's GPL sources (vo_x11, vo_vdpau, ...), none of which are built on
+# iOS. Both switches are needed for different reasons.
+#
+# --enable-decoders (instead of the `default` whitelist) is what adds VC-1,
+# ProRes, DNxHD, FFV1, Utvideo, HuffYUV, Cinepak, SVQ3, Indeo, VVC, ... which
+# only the upstream `full` flavour had. Filters are listed explicitly rather
+# than via --enable-filters so no optional external dependency (libplacebo,
+# frei0r, opencv, libass) can leak into the link line.
+gpl_full_options = [
+    '--enable-gpl',
+
+    # decoders / parsers / demuxers / protocols / bitstream filters
+    '--enable-decoders',
+    '--enable-hwaccels',
+    '--enable-parsers',
+    '--enable-demuxers',
+    '--enable-protocols',
+    '--enable-bsfs',
+
+    # video filters
+    '--enable-filter=overlay',
+    '--enable-filter=eq',
+    '--enable-filter=hue',
+    '--enable-filter=unsharp',
+    '--enable-filter=hqdn3d',
+    '--enable-filter=boxblur',
+    '--enable-filter=colorbalance',
+    '--enable-filter=colorlevels',
+    '--enable-filter=delogo',
+    '--enable-filter=histeq',
+    '--enable-filter=rotate',
+    '--enable-filter=transpose',
+    '--enable-filter=crop',
+    '--enable-filter=scale',
+    '--enable-filter=format',
+
+    # audio filters
+    '--enable-filter=loudnorm',
+    '--enable-filter=alimiter',
+    '--enable-filter=acompressor',
+    '--enable-filter=equalizer',
+    '--enable-filter=bass',
+    '--enable-filter=treble',
+    '--enable-filter=volume',
+    '--enable-filter=atempo',
+    '--enable-filter=aresample',
+    '--enable-filter=aformat',
+
+    # `media_kit` probes for the h264 decoder to tell the audio variant from
+    # the video one, so keep the same guard as audio_full_options.
+    '--disable-decoder=h264',
+]
+
 # disable all option
 options = disable_all_options
 
@@ -347,6 +406,13 @@ elif flavor == 'encodersgpl'
     if variant == 'video'
         options += video_full_options
         options += video_encodersgpl_options
+    endif
+elif flavor == 'gplfull'
+    options += gpl_full_options
+    if variant == 'video'
+        # gpl_full_options disables h264 for the audio variant; add it back for
+        # video. Later options win in FFmpeg's configure, so this re-enables it.
+        options += video_full_options
     endif
 endif
 

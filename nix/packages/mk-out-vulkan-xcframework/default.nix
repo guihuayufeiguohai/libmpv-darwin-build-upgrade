@@ -41,9 +41,13 @@ let
   # style dependencies, which do not exist on a device -> dyld aborts on
   # launch. libplacebo, glslang and MoltenVK are already statically linked
   # into libmpv, so they are deliberately absent here.
+  # MUST match the flavour mk-pkg-mpv-vulkan links against. This derivation
+  # collects the dylibs that get packed into the frameworks, so a `default`
+  # FFmpeg here would ship an Avcodec without the GPL filters that libmpv was
+  # built against.
   ffmpeg8 = callPackage ../mk-pkg-ffmpeg8/default.nix {
     variant = "video";
-    flavor = "default";
+    flavor = "gplfull";
   };
   mbedtls = callPackage ../mk-pkg-mbedtls/default.nix { inherit os arch; };
   dav1d = callPackage ../mk-pkg-dav1d/default.nix { inherit os arch; };
