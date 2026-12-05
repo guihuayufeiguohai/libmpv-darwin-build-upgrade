@@ -71,6 +71,19 @@ same change set: subtitle refresh seeks are now suppressed **only** on the
 exist at the start of the m2ts stream). Regular mkv/mp4 files keep mpv's
 native behaviour.
 
+`mpv-041-vulkan-0012-hwdec-transient-retry.patch` stops a one-off hardware
+decoding error from downgrading the whole file to software decoding. iOS
+tears down the VideoToolbox session while the app is backgrounded, so the
+first frame after returning fails with `-12903` (invalid session) and
+`-12909` (output buffer null). `force_fallback()` records the hwdec in
+`attempted_hwdecs`, and `select_and_set_hwdec()` skips every already
+attempted method — a transient error was therefore treated exactly like
+"this codec is unsupported" and mpv stayed on software decoding until the
+file was reopened. When exactly one hwdec is selected, the patch retries it
+up to three times with a freshly created session; the counter is reset on a
+successful decode and on hwdec reconfiguration, so genuinely unsupported
+files still fall back after the retries are exhausted.
+
 ## Verification method
 
 Every "applies" claim above was produced by running

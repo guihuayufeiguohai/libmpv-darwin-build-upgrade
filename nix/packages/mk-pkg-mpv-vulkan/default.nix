@@ -215,6 +215,13 @@ let
     # subtitle refresh seek.
     patch -p1 <${../../../patches/mpv-041-vulkan-0011-mkv-subtitle-preroll.patch}
 
+    # 0012: when exactly one hwdec is selected, retry it a few times after a
+    # transient failure instead of permanently downgrading to software
+    # decoding. iOS reclaims the VideoToolbox session while the app is in the
+    # background; the first frame after returning fails with -12903 (invalid
+    # session) and mpv would otherwise mark the hwdec as attempted forever.
+    patch -p1 <${../../../patches/mpv-041-vulkan-0012-hwdec-transient-retry.patch}
+
     cd -
 
     cp -r $src $out
