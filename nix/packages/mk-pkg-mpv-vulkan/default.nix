@@ -188,12 +188,12 @@ let
     # so 0008 only re-introduced the harmful call. See bluray_autodetect_v036.patch
     # in the 0.36 build for the full write-up.
 
-    # Cache the SPS/PPS as they go by and prepend them to the first packets
-    # after a seek or after the decoder is re-created. VideoToolbox builds its
-    # CMVideoFormatDescription from H264Context->ps (see
-    # ff_videotoolbox_avcc_extradata_create), so a valid pair in that table is
-    # what keeps hardware decoding alive; no extradata plumbing is needed.
-    patch -p1 <${../../../patches/mpv-041-vulkan-0009-h264-ps-cache.patch}
+    # 0009 (SPS/PPS cache + injection) is TEMPORARILY REMOVED for diagnosis:
+    # it masks the Blu-ray seek bug. 0014 below logs the seek -> packet handoff
+    # so we can find where the parameter sets actually disappear, then 0009
+    # comes back as the real fix (or is dropped if the trace shows the demuxer
+    # is fine and the bug is in the decoder handoff).
+    patch -p1 <${../../../patches/mpv-041-vulkan-0014-test-disc-seek-trace.patch}
 
     # PGS/VobSub bitmaps are SDR graphics, but gpu-next's SUBBITMAP_BGRA path
     # inherits the video color space (ol->color = src->params.color). On
