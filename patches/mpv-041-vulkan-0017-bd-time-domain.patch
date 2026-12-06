@@ -1,0 +1,93 @@
+Subject: [PATCH] stream_bluray: map bd_tell_time/bd_seek_time between raw and playlist time
+
+bd_tell_time() returns the raw clip timestamp (which starts at the clip's
+in_time, not 0) plus the clip's title offset. demux_disc feeds that value
+into p->base_time and rebases every packet by it, so a non-zero in_time
+shifts the whole timeline and playback starts at ~in_time seconds instead
+of 0:00 (the reported '12 second' start offset).
+
+bd_seek_time() has the mirror problem: it wants the clip's own in_time-
+based timestamp, but demux_disc passes playlist time, so seeks land
+in_time seconds early.
+
+Map both through BLURAY_CLIP_INFO (in_time / start_time / out_time, all
+90kHz, same domain as bd_tell_time). GET_CURRENT_TIME subtracts in_time;
+SEEK_TO_TIME adds in_time - start_time. Root cause, no injection or
+workaround -- replaces the bd_seek_time(bd, 0) trick from bluray-http.
+
+---
+--- a/stream/stream_bluray.c
++++ b/stream/stream_bluray.c
+@@ -113,6 +113,42 @@
+     return bd_select_title(priv->bd, title);
+ }
+ 
++// bd_tell_time() returns the raw clip timestamp (which starts at the clip's
++// in_time, not 0) plus the clip's title offset start_time. The current clip
++// is therefore the one whose [in_time + start_time, out_time + start_time]
++// range holds that value.
++static const BLURAY_CLIP_INFO *bd_current_clip(struct bluray_priv_s *b)
++{
++    const BLURAY_TITLE_INFO *ti = b->title_info;
++    if (!ti || !ti->clip_count)
++        return NULL;
++    uint64_t t = bd_tell_time(b->bd);
++    for (unsigned n = 0; n < ti->clip_count; n++) {
++        const BLURAY_CLIP_INFO *ci = &ti->clips[n];
++        if (t >= ci->in_time + ci->start_time &&
++            t <= ci->out_time + ci->start_time)
++            return ci;
++    }
++    return &ti->clips[0];
++}
++
++// The clip whose playlist range [start_time, start_time + (out_time -
++// in_time)] contains playlist time `t`, falling back to the first clip.
++static const BLURAY_CLIP_INFO *bd_clip_for_time(struct bluray_priv_s *b,
++                                                uint64_t t)
++{
++    const BLURAY_TITLE_INFO *ti = b->title_info;
++    if (!ti || !ti->clip_count)
++        return NULL;
++    for (unsigned n = 0; n < ti->clip_count; n++) {
++        const BLURAY_CLIP_INFO *ci = &ti->clips[n];
++        if (t >= ci->start_time &&
++            t <= ci->start_time + (ci->out_time - ci->in_time))
++            return ci;
++    }
++    return &ti->clips[0];
++}
++
+ static void bluray_stream_close(stream_t *s)
+ {
+     struct bluray_priv_s *priv = s->priv;
+@@ -233,12 +269,27 @@
+         return STREAM_OK;
+     }
+     case STREAM_CTRL_GET_CURRENT_TIME: {
+-        *((double *) arg) = BD_TIME_TO_MP(bd_tell_time(b->bd));
++        // bd_tell_time() reports the raw clip timestamp (in_time-based) plus
++        // the clip's title offset. demux_disc feeds this into p->base_time
++        // and rebases every packet by it, so a non-zero value shifts the
++        // whole timeline -- playback then starts at ~in_time seconds instead
++        // of 0. Map it back to playlist time.
++        double t = BD_TIME_TO_MP(bd_tell_time(b->bd));
++        const BLURAY_CLIP_INFO *ci = bd_current_clip(b);
++        if (ci)
++            t -= BD_TIME_TO_MP(ci->in_time);
++        *((double *) arg) = t;
+         return STREAM_OK;
+     }
+     case STREAM_CTRL_SEEK_TO_TIME: {
++        // pts is playlist time; bd_seek_time() wants the clip's own
++        // (in_time-based) timestamp, so map it back through the clip table.
+         double pts = *((double *) arg);
+-        bd_seek_time(b->bd, BD_TIME_FROM_MP(pts));
++        uint64_t raw = BD_TIME_FROM_MP(pts);
++        const BLURAY_CLIP_INFO *ci = bd_clip_for_time(b, raw);
++        if (ci)
++            raw = ci->in_time + (raw - ci->start_time);
++        bd_seek_time(b->bd, raw);
+         stream_drop_buffers(s);
+         // API makes it hard to determine seeking success
+         return STREAM_OK;

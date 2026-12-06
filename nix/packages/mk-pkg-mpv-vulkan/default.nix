@@ -165,14 +165,10 @@ let
     # died on 'unknown type name CVMetalTextureCacheRef'.
     patch -p1 <${../../../patches/mpv-041-vulkan-0006-darwin-objc-language.patch}
 
-    # Do not refresh-seek when only a subtitle track changes. refresh_track()
-    # exempts video streams but deliberately not subtitles, so selecting a
-    # subtitle on a Blu-ray ISO seeks the disc demuxer, and that seek throws
-    # away the H.264 parameter sets (they exist only at the start of the m2ts).
-    # Hardware decoding then fails with "non-existing PPS 0 referenced" and
-    # mpv falls back to software, where it cannot recover either -- playback
-    # stalls and the audio underruns.
-    patch -p1 <${../../../patches/mpv-041-vulkan-0007-subtitle-no-refresh-seek.patch}
+    # 0007 (skip subtitle refresh-seek on disc) is superseded by 0016 below:
+    # it existed only to avoid the disc seek that threw away SPS/PPS, and the
+    # seek no longer does that once stream_rebase_position() resyncs the slave
+    # demuxer. Refreshing subtitles on a disc now works through the normal path.
 
     # DO NOT re-add the pre-0.41 disc seek reset.
     #
@@ -188,12 +184,11 @@ let
     # so 0008 only re-introduced the harmful call. See bluray_autodetect_v036.patch
     # in the 0.36 build for the full write-up.
 
-    # 0009 (SPS/PPS cache + injection) is TEMPORARILY REMOVED for diagnosis:
-    # it masks the Blu-ray seek bug. 0014 below logs the seek -> packet handoff
-    # so we can find where the parameter sets actually disappear, then 0009
-    # comes back as the real fix (or is dropped if the trace shows the demuxer
-    # is fine and the bug is in the decoder handoff).
-    patch -p1 <${../../../patches/mpv-041-vulkan-0014-test-disc-seek-trace.patch}
+    # 0009 (SPS/PPS cache + injection) is dropped, not just disabled: it was a
+    # workaround for the same root cause 0016 fixes, and its hand-rolled NAL
+    # parser added noise on regular files ("psfix: wanted to inject but the
+    # cache is empty" / "reject SPS, 1048 bytes") while doing nothing. 0014's
+    # diagnostic trace has served its purpose and is removed too.
 
     # PGS/VobSub bitmaps are SDR graphics, but gpu-next's SUBBITMAP_BGRA path
     # inherits the video color space (ol->color = src->params.color). On
@@ -211,8 +206,6 @@ let
     # middle of a line skips that line's packet and nothing shows until the
     # next line arrives. Enable preroll on every seek and widen it to 10s,
     # which is the value mpv already uses for the duration-index path.
-    # 0007 is also relaxed to the disc demuxer only, so regular files keep the
-    # subtitle refresh seek.
     patch -p1 <${../../../patches/mpv-041-vulkan-0011-mkv-subtitle-preroll.patch}
 
     # 0013 (replaces 0012): after a hardware decode error, give the decoder a
@@ -230,6 +223,24 @@ let
     # video stream ("stream 0: no join point found") and playback restarts with
     # video=eof -- the Blu-ray "resume freezes on the last frame" bug.
     patch -p1 <${../../../patches/mpv-041-vulkan-0015-hwdec-keyframe-seek.patch}
+
+    # 0016: add stream_rebase_position() and call it after a Blu-ray seek.
+    # A BD seek swaps the whole byte stream; without resetting pos the slave
+    # demuxer (mpegts via lavf) carries its parser state and the SPS/PPS
+    # parsed before the seek across it, so the first frames after landing fail
+    # to decode. This is the root cause behind 0007/0009 (ported from mpv_kit
+    # 0.41, v0.1.0-dev.9).
+    patch -p1 <${../../../patches/mpv-041-vulkan-0016-bd-seek-rebase.patch}
+
+    # 0017: map bd_tell_time/bd_seek_time between raw clip time and playlist
+    # time. bd_tell_time() returns the clip's in_time-based timestamp plus the
+    # title offset, but demux_disc feeds it into p->base_time, so a non-zero
+    # in_time starts playback at ~in_time seconds instead of 0:00 (the 12 s
+    # start offset). bd_seek_time() has the mirror bug (seeks land in_time
+    # early). Fix both through BLURAY_CLIP_INFO in_time/start_time. This is
+    # the same root-cause fix mpv_kit landed in 0.42 via segment mapping,
+    # done here with a smaller footprint at the control level.
+    patch -p1 <${../../../patches/mpv-041-vulkan-0017-bd-time-domain.patch}
 
     cd -
 
