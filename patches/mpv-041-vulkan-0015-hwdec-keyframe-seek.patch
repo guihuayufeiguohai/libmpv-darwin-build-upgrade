@@ -1,0 +1,39 @@
+Subject: [PATCH] command: hwdec change seeks to keyframe, not exact
+
+Root-cause fix for "Blu-ray resume freezes on the last frame, audio keeps
+playing".
+
+handle_update_hwdec() reinitializes the decoder (VDCTRL_REINIT) and then
+queues an EXACT seek to the current position. MPSEEK_EXACT turns into an
+hr-seek (SEEK_HR) in the playloop. On the disc demuxer that hr-seek makes the
+demux cache try to join the pre-seek and post-seek ranges, the join fails for
+the video stream ("stream 0: no join point found"), and playback restarts with
+video=eof -- the picture stays on the last frame while audio continues, and no
+later seek recovers it.
+
+Log signature:
+
+  disc-seek-trace: seek_pts=289.94 flags=32      <- SEEK_HR
+  playback restart complete @ ..., audio=playing, video=eof
+  stream 0: no join point found
+
+A normal (flags=0) seek on the same disc works fine. The hwdec-change seek
+does not need to be exact -- it only has to land on a keyframe so the rebuilt
+decoder can start decoding. Use MPSEEK_KEYFRAME, which keeps the seek out of
+the hr-seek path entirely.
+
+---
+ player/command.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+--- a/player/command.c
++++ b/player/command.c
+@@ -7992,7 +7992,7 @@
+             mp_notify(mpctx, MPV_EVENT_VIDEO_RECONFIG, NULL);
+             double last_pts = mpctx->video_pts;
+             if (last_pts != MP_NOPTS_VALUE)
+-                queue_seek(mpctx, MPSEEK_ABSOLUTE, last_pts, MPSEEK_EXACT, 0);
++                queue_seek(mpctx, MPSEEK_ABSOLUTE, last_pts, MPSEEK_KEYFRAME, 0);
+         }
+     }
+ 

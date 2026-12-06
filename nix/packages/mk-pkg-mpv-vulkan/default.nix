@@ -225,6 +225,12 @@ let
     # synchronous retry loop made it worse by never yielding to the playloop.
     patch -p1 <${../../../patches/mpv-041-vulkan-0013-hwdec-error-grace.patch}
 
+    # 0015: the hwdec-change seek must be a keyframe seek, not an exact/hr
+    # seek. On the disc demuxer hr-seek makes the demux cache join fail for the
+    # video stream ("stream 0: no join point found") and playback restarts with
+    # video=eof -- the Blu-ray "resume freezes on the last frame" bug.
+    patch -p1 <${../../../patches/mpv-041-vulkan-0015-hwdec-keyframe-seek.patch}
+
     cd -
 
     cp -r $src $out
