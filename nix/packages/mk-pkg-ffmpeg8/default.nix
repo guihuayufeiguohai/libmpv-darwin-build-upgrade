@@ -47,8 +47,8 @@ let
     name = "${pname}-source-${version}";
     inherit (packageLock) url sha256 mirrors;
   };
-  # Deliberately NO patches -- clean upstream FFmpeg 8.1.3, like mpv_kit's
-  # ffmpeg.sh. All three patches from the 7.0.2 package are wrong here:
+  # Upstream FFmpeg 8.1.3 plus exactly one local patch. None of the three
+  # patches from the 7.0.2 package are carried over, they are all wrong here:
   #
   #  * ffmpeg-fix-vp9-hwaccel.patch adds an
   #      extern const FFCodec ff_vp9_videotoolbox_decoder;
@@ -62,10 +62,22 @@ let
   #  * ffmpeg-fix-dash-base-url-escape.patch (and the already-disabled
   #    hls-mp4-seek one) target FFmpeg 6/7 internals. Re-evaluate only if a
   #    concrete DASH/HLS regression shows up.
-  patchedSource = pkgs.runCommand "${pname}-patched-source-${version}" { } ''
+  #
+  # The one patch we do add stops the VideoToolbox hwaccel from destroying its
+  # session on kVTVideoDecoderBadDataErr (-12909). Upstream only exempts
+  # kVTVideoDecoderReferenceMissingErr (-17694), so a single rejected sample
+  # drops the DPB and every following inter frame rebuilds the session again --
+  # the "one reconfig per frame" loop seen after iOS backgrounds the app.
+  # Session faults (-12903 / -12906) are reported synchronously and still
+  # rebuild. See the patch header for the full rationale.
+  patchedSource = pkgs.runCommand "${pname}-patched-source-${version}" {
+    nativeBuildInputs = [ pkgs.patch ];
+  } ''
     cp -r ${src} src
     export src=$PWD/src
     chmod -R 777 $src
+
+    patch -p1 -d $src < ${./ffmpeg8-0001-videotoolbox-baddata-no-restart.patch}
 
     cp ${./meson.build} $src/meson.build
     cp ${./meson.options} $src/meson.options

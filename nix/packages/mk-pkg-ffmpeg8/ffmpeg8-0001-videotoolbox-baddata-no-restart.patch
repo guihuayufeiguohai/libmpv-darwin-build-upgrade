@@ -1,0 +1,59 @@
+Subject: [PATCH] videotoolbox: do not tear down the session on BadDataErr
+
+Upstream (n8.1.3 and master) only special-cases kVTVideoDecoderReferenceMissingErr
+(-17694) in the decoder output callback. Every other status that comes back with
+a NULL image buffer, including kVTVideoDecoderBadDataErr (-12909), sets
+reconfig_needed, and ff_videotoolbox_common_end_frame() then runs
+videotoolbox_stop() + videotoolbox_start() before the next frame.
+
+For a single corrupt or undecodable sample that is the wrong response: it drops
+the whole DPB, so the next inter frame has no references either and fails the
+same way, which rebuilds the session again - one session rebuild per frame until
+the next IDR. On iOS this is the loop that shows up after the app returns from
+the background, when the first frames fed to the freshly recreated session are
+non-IDR:
+
+  vt decoder cb: output image buffer is null: -12909, reconfig 1
+  VideoToolbox decoder needs reconfig, restarting..
+  ... repeated ...
+
+A bad sample is a property of the bitstream, not of the session: rebuilding
+cannot make it decodable, it can only throw away the reference frames that the
+following frames need. Treat it like -17694 and just drop the frame.
+
+Real session faults are unaffected: kVTVideoDecoderMalfunctionErr and
+kVTInvalidSessionErr are still reported synchronously by
+VTDecompressionSessionDecodeFrame() and still set reconfig_needed in the
+decode-status check at the end of ff_videotoolbox_common_end_frame(), so a dead
+session is still rebuilt. mpv's own hwdec-software-fallback accounting also
+still sees the failed frame (AVERROR_UNKNOWN), so the outer rebuild paths keep
+working if a session ever dies without reporting one of those two statuses.
+
+Not an upstream backport: FFmpeg master has no such change (checked against
+master's libavcodec/videotoolbox.c), this is local to the Vulkan route.
+
+---
+ libavcodec/videotoolbox.c | 10 ++++++++--
+ 1 file changed, 8 insertions(+), 2 deletions(-)
+
+--- a/libavcodec/videotoolbox.c
++++ b/libavcodec/videotoolbox.c
+@@ -728,8 +728,16 @@
+     }
+ 
+     if (!image_buffer) {
+-        // kVTVideoDecoderReferenceMissingErr, defined since the macOS 12 SDKs
+-        if (status != -17694)
++        // kVTVideoDecoderReferenceMissingErr (-17694): the frame refers to a
++        // picture that is not in the DPB yet. kVTVideoDecoderBadDataErr
++        // (-12909): the sample itself was rejected. Neither means the session
++        // is dead, and tearing it down here throws away every reference frame
++        // the decoder has accumulated, so the next inter frame fails the same
++        // way: one rebuild per frame until the next IDR. Real session faults
++        // (kVTInvalidSessionErr, kVTVideoDecoderMalfunctionErr) are still
++        // caught by the synchronous status check in
++        // ff_videotoolbox_common_end_frame().
++        if (status != -17694 && status != -12909)
+             vtctx->reconfig_needed = true;
+ 
+         av_log(vtctx->logctx, status ? AV_LOG_WARNING : AV_LOG_DEBUG,
