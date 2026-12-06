@@ -215,12 +215,15 @@ let
     # subtitle refresh seek.
     patch -p1 <${../../../patches/mpv-041-vulkan-0011-mkv-subtitle-preroll.patch}
 
-    # 0012: when exactly one hwdec is selected, retry it a few times after a
-    # transient failure instead of permanently downgrading to software
-    # decoding. iOS reclaims the VideoToolbox session while the app is in the
-    # background; the first frame after returning fails with -12903 (invalid
-    # session) and mpv would otherwise mark the hwdec as attempted forever.
-    patch -p1 <${../../../patches/mpv-041-vulkan-0012-hwdec-transient-retry.patch}
+    # 0013 (replaces 0012): after a hardware decode error, give the decoder a
+    # bounded grace window instead of counting every subsequent failure.
+    # iOS invalidates the VideoToolbox session while backgrounded; mpv then
+    # rebuilds the decoder before it executes the exact seek it queues, so the
+    # empty session is fed non-IDR frames that all fail with -12909. Counting
+    # them spends the whole software-fallback budget before the seek can run --
+    # the actual root cause of "pinned to software after resume". 0012's
+    # synchronous retry loop made it worse by never yielding to the playloop.
+    patch -p1 <${../../../patches/mpv-041-vulkan-0013-hwdec-error-grace.patch}
 
     cd -
 

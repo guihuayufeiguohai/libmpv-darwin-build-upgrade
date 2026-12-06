@@ -1,0 +1,103 @@
+Subject: [PATCH] vd_lavc: grace window after a hardware decode error, don't count fallout
+
+Root-cause fix for "playback is pinned to software after returning from the
+background" on iOS. Supersedes 0012, which is removed by the same change.
+
+The chain, from the log:
+
+  1. iOS invalidates the VideoToolbox session while the app is backgrounded.
+  2. On resume the first frame fails (-12903), then the rebuilt session is
+     empty (DPB gone), so every following non-IDR frame fails with -12909.
+  3. mpv's hwdec option change rebuilds the decoder (VDCTRL_REINIT) and only
+     then QUEUES an exact seek to the current position
+     (player/command.c, handle_update_hwdec).
+  4. run_playloop() runs write_video() before execute_queued_seek(), so the
+     freshly rebuilt decoder is fed the non-IDR frames at the current
+     position before the keyframe-anchored seek ever executes.
+  5. Every one of those frames counts as a hardware failure. Three of them
+     spend the whole software-fallback budget, and the synchronous 0012 retry
+     loop then rebuilds the session two more times without ever yielding to
+     the playloop -- so the pending seek cannot run. Playback settles in
+     software and never comes back.
+
+The structural defect is the error accounting: frames that fail because the
+decoder was just rebuilt (empty DPB) are counted as if the hardware decoder
+had broken. They are fallout of the rebuild, not evidence of failure.
+
+Give the decoder a bounded grace window: the first hardware decode error still
+counts, but the next HWDEC_ERROR_GRACE errors are attributed to the same event
+and ignored. The queued seek then gets to run and restarts decoding at a
+keyframe, after which a successful frame clears the counter. A genuinely dead
+session still falls back to software, just a handful of frames later.
+
+Bounded: worst case ~software_fallback + (software_fallback-1)*GRACE frames
+before fallback, and every successful decode resets both counters.
+
+---
+ video/decode/vd_lavc.c | 25 +++++++++++++++++++++++--
+ 1 file changed, 23 insertions(+), 2 deletions(-)
+
+--- a/video/decode/vd_lavc.c
++++ b/video/decode/vd_lavc.c
+@@ -237,6 +237,11 @@
+ 
+     bool hwdec_request_reinit;
+     int hwdec_fail_count;
++    // Frames remaining in the grace window after a hardware decode error.
++    // A rebuilt VideoToolbox session starts with an empty DPB, so every
++    // non-IDR frame fails until decoding restarts at a keyframe. Those are
++    // not decoder faults and must not count towards software fallback.
++    int hwdec_error_grace;
+ 
+     struct mp_image_pool *hwdec_swpool;
+ 
+@@ -918,6 +923,7 @@
+ 
+     ctx->hwdec_failed = false;
+     ctx->hwdec_fail_count = 0;
++    ctx->hwdec_error_grace = 0;
+     ctx->max_delay_queue = 0;
+     ctx->hw_probing = false;
+     ctx->hwdec = (struct hwdec_info){0};
+@@ -1149,6 +1155,8 @@
+         reset_avctx(vd);
+ }
+ 
++#define HWDEC_ERROR_GRACE 8
++
+ static void handle_err(struct mp_filter *vd)
+ {
+     vd_ffmpeg_ctx *ctx = vd->priv;
+@@ -1158,9 +1166,23 @@
+             ctx->use_hwdec ? " (hardware decoding)" : "");
+ 
+     if (ctx->use_hwdec) {
++        // iOS invalidates the VideoToolbox session while the app is in the
++        // background. mpv rebuilds the decoder on the next hwdec change, but
++        // the rebuild happens before the exact seek it queues: the empty
++        // session is fed the frames at the current (non-IDR) position first,
++        // and they all fail with -12909. Counting them spends the whole
++        // software-fallback budget in the window before the seek runs, which
++        // is what pinned playback to software after every resume.
++        if (ctx->hwdec_error_grace > 0) {
++            ctx->hwdec_error_grace--;
++            return;
++        }
+         ctx->hwdec_fail_count += 1;
+-        if (ctx->hwdec_fail_count >= hwdec_opts->software_fallback)
++        if (ctx->hwdec_fail_count >= hwdec_opts->software_fallback) {
+             ctx->hwdec_failed = true;
++        } else {
++            ctx->hwdec_error_grace = HWDEC_ERROR_GRACE;
++        }
+     }
+ }
+ 
+@@ -1265,6 +1287,7 @@
+     }
+ 
+     ctx->hwdec_fail_count = 0;
++    ctx->hwdec_error_grace = 0;
+ 
+     mpi->pts = mp_pts_from_av(ctx->pic->pts, &ctx->codec_timebase);
+     mpi->dts = mp_pts_from_av(ctx->pic->pkt_dts, &ctx->codec_timebase);
