@@ -1,8 +1,8 @@
 diff --git a/include/mpv/render_vk.h b/include/mpv/render_vk.h
-index c4cac70..fff068c 100644
+index c6377c7..b783034 100644
 --- a/include/mpv/render_vk.h
 +++ b/include/mpv/render_vk.h
-@@ -56,6 +56,16 @@ extern "C" {
+@@ -56,6 +56,27 @@ extern "C" {
   */
  #define MPV_RENDER_PARAM_VULKAN_INIT_PARAMS ((mpv_render_param_type)0x6d6b0001)
  #define MPV_RENDER_PARAM_VULKAN_IMAGE       ((mpv_render_param_type)0x6d6b0002)
@@ -14,6 +14,17 @@ index c4cac70..fff068c 100644
 + *    Better HDR/tone mapping and color management, persistent shader and
 + *    ICC caches.
 + *  - "gpu": mpv's older gl_video renderer, as used by --vo=gpu.
++ *
++ * Also valid for mpv_render_context_get_info(): data is a const char**
++ * that receives the active renderer ("gpu-next", "gpu" or "sw"). The string
++ * is static. Builds without this extension return MPV_ERROR_NOT_IMPLEMENTED.
++ *
++ * mpv_kit builds for Windows also accept this parameter with
++ * MPV_RENDER_API_TYPE_D3D11 (render_d3d11.h): "gpu-next" runs libplacebo's
++ * pl_d3d11 on the host's ID3D11Device, "gpu" is the upstream ra_d3d11
++ * renderer, and get_info reports the active one in the same way. It is the
++ * same parameter, with the same value and name; the D3D11 backend adds no
++ * parameter of its own.
 + */
 +#define MPV_RENDER_PARAM_VULKAN_RENDERER    ((mpv_render_param_type)0x6d6b0003)
  
@@ -31,10 +42,20 @@ index 02efefb..37fa4f6 100644
  extern const struct render_backend_fns render_backend_gpu;
  extern const struct render_backend_fns render_backend_sw;
 diff --git a/video/out/vo_gpu_next.c b/video/out/vo_gpu_next.c
-index 2d95eb8..cc06ef1 100644
+index b6d6930..01f8fb7 100644
 --- a/video/out/vo_gpu_next.c
 +++ b/video/out/vo_gpu_next.c
-@@ -158,6 +158,14 @@ struct priv {
+@@ -171,6 +171,9 @@ struct priv {
+     struct pl_icc_params icc_params;
+     char *icc_path;
+     pl_icc_object icc_profile;
++    // libmpv: host profile from MPV_RENDER_PARAM_ICC_PROFILE, kept so that
++    // option updates re-apply it instead of unloading it.
++    struct bstr libmpv_icc;
+ 
+     // Cached shaders, preserved across options updates
+     struct user_hook *user_hooks;
+@@ -181,6 +184,18 @@ struct priv {
      struct frame_info perf_redraw;
  
      struct mp_image_params target_params;
@@ -44,19 +65,22 @@ index 2d95eb8..cc06ef1 100644
 +    // the image the API user passed to mpv_render_context_render().
 +    bool libmpv;
 +    struct pl_swapchain_frame libmpv_target;
++    // libmpv: the render context did not attach a shader cache to p->gpu (the
++    // D3D11 context has no persistent cache of its own), so preinit() does it,
++    // like the windowed VO.
++    bool libmpv_vo_cache;
 +    // Decoder queue depth the renderer needs (see update_render_options).
 +    int req_frames;
  };
  
  static void update_render_options(struct vo *vo);
-@@ -314,11 +322,16 @@ static void update_overlays(struct vo *vo, struct mp_osd_res res,
- {
-     struct priv *p = vo->priv;
-     double pts = src ? src->pts : 0;
+@@ -528,10 +543,14 @@ static void update_overlays(struct vo *vo, struct mp_osd_res res,
+     mp_get_3d_side_by_side(stereo_mode, div);
+     res.w /= div[0];
+     res.h /= div[1];
 -    struct sub_bitmap_list *subs = osd_render(vo->osd, res, pts, flags, mp_draw_sub_formats);
- 
-     frame->overlays = state->overlays;
-     frame->num_overlays = 0;
+-
+     state->num_overlays = 0;
  
 +    // libmpv: no OSD source until the VO attaches (update_external).
 +    if (!vo->osd)
@@ -67,25 +91,46 @@ index 2d95eb8..cc06ef1 100644
      for (int n = 0; n < subs->num_items; n++) {
          const struct sub_bitmaps *item = subs->items[n];
          if (!item->num_parts || !item->packed)
-@@ -898,7 +911,7 @@ static void apply_target_options(struct priv *p, struct pl_frame *target,
+@@ -929,7 +948,7 @@ static float get_ref_luma(struct priv *p)
+ 
+     // auto: follow the system reference white, if available
+     struct ra_swapchain *sw = p->ra_ctx->swapchain;
+-    if (sw->fns->target_ref_luma)
++    if (sw && sw->fns->target_ref_luma)
+         return sw->fns->target_ref_luma(sw);
+ 
+     return 0;
+@@ -1260,7 +1279,7 @@ static void apply_target_options(struct priv *p, struct pl_frame *target,
      int dither_depth = opts->dither_depth;
      if (dither_depth == 0) {
          struct ra_swapchain *sw = p->ra_ctx->swapchain;
--        if (sw->fns->color_depth && sw->fns->color_depth(sw) != -1) {
-+        if (sw && sw->fns->color_depth && sw->fns->color_depth(sw) != -1) {
-             dither_depth = sw->fns->color_depth(sw);
-         } else if (!pl_color_transfer_is_hdr(target->color.transfer)) {
-             dither_depth = 8;
-@@ -1089,7 +1102,7 @@ static bool draw_frame(struct vo *vo, struct vo_frame *frame)
-     bool pass_colorspace = false;
+-        dither_depth = sw->fns->color_depth ? sw->fns->color_depth(sw) : 0;
++        dither_depth = sw && sw->fns->color_depth ? sw->fns->color_depth(sw) : 0;
+     }
+     // Don't dither scRGB, assume downstream will handle quantization properly.
+     if (target->color.transfer == PL_COLOR_TRC_SCRGB)
+@@ -1311,6 +1330,11 @@ static void apply_crop(struct pl_frame *frame, struct mp_rect crop,
+ 
+ static bool set_colorspace_hint(struct priv *p, struct pl_color_space *hint)
+ {
++    // libmpv: no swapchain to hint; the target's colorspace was fixed by
++    // the API user (see libmpv_render()).
++    if (p->libmpv)
++        return false;
++
+     struct ra_swapchain *sw = p->ra_ctx->swapchain;
+ 
+     struct mp_image_params params = {
+@@ -1454,7 +1478,7 @@ static bool draw_frame(struct vo *vo, struct vo_frame *frame)
+ 
      struct pl_color_space target_csp = {0};
      // TODO: Implement this for all backends
 -    if (sw->fns->target_csp)
 +    if (sw && sw->fns->target_csp)
          target_csp = sw->fns->target_csp(sw);
      if (target_csp.primaries == PL_COLOR_PRIM_UNKNOWN)
-         target_csp.primaries = get_best_prim_container(&target_csp.hdr.prim);
-@@ -1110,9 +1123,13 @@ static bool draw_frame(struct vo *vo, struct vo_frame *frame)
+         target_csp.primaries = mp_get_best_prim_container(&target_csp.hdr.prim);
+@@ -1468,9 +1492,13 @@ static bool draw_frame(struct vo *vo, struct vo_frame *frame)
      target_csp.hdr.max_fall = 0;
  
      struct pl_color_space hint = {0};
@@ -102,23 +147,7 @@ index 2d95eb8..cc06ef1 100644
      // Assume HDR is supported, if target_csp() is not available
      // TODO: Remove this fallback when all backends support target_csp()
      bool target_unknown = target_csp.transfer == PL_COLOR_TRC_UNKNOWN;
-@@ -1182,7 +1199,8 @@ static bool draw_frame(struct vo *vo, struct vo_frame *frame)
-             hint.hdr.max_cll  = target->hdr.max_cll;
-             hint.hdr.max_fall = target->hdr.max_fall;
-         }
--        if (p->ra_ctx->fns->pass_colorspace && p->ra_ctx->fns->pass_colorspace(p->ra_ctx))
-+        if (p->ra_ctx->fns && p->ra_ctx->fns->pass_colorspace &&
-+            p->ra_ctx->fns->pass_colorspace(p->ra_ctx))
-             pass_colorspace = true;
-         if (opts->target_prim)
-             hint.primaries = opts->target_prim;
-@@ -1235,12 +1253,22 @@ static bool draw_frame(struct vo *vo, struct vo_frame *frame)
-     } else if (!target_hint) {
-         if (!hint.hdr.min_luma)
-             hint.hdr.min_luma = target_csp.hdr.min_luma;
--        pl_swapchain_colorspace_hint(p->sw, NULL);
-+        if (p->sw)
-+            pl_swapchain_colorspace_hint(p->sw, NULL);
+@@ -1591,8 +1619,17 @@ static bool draw_frame(struct vo *vo, struct vo_frame *frame)
      }
  
      struct pl_swapchain_frame swframe;
@@ -138,7 +167,7 @@ index 2d95eb8..cc06ef1 100644
          if (frame->current) {
              // Advance the queue state to the current PTS to discard unused frames
              struct pl_queue_params qparams = *pl_queue_params(
-@@ -1478,17 +1506,9 @@ static int query_format(struct vo *vo, int format)
+@@ -1846,17 +1883,9 @@ static int query_format(struct vo *vo, int format)
      return supported;
  }
  
@@ -158,7 +187,7 @@ index 2d95eb8..cc06ef1 100644
      if (mp_rect_equals(&p->src, &src) &&
          mp_rect_equals(&p->dst, &dst) &&
          osd_res_equals(p->osd_res, osd))
-@@ -1500,6 +1520,19 @@ static void resize(struct vo *vo)
+@@ -1868,6 +1897,19 @@ static void resize(struct vo *vo)
      p->dst = dst;
  }
  
@@ -178,8 +207,30 @@ index 2d95eb8..cc06ef1 100644
  static int reconfig(struct vo *vo, struct mp_image_params *params)
  {
      struct priv *p = vo->priv;
-@@ -2138,17 +2171,20 @@ static int preinit(struct vo *vo)
-     p->log = vo->log;
+@@ -1896,11 +1938,20 @@ static bool update_icc(struct priv *p, struct bstr icc)
+     return ok;
+ }
+ 
++// Whether a host-supplied libmpv ICC profile is in effect.
++static bool has_host_icc(struct priv *p)
++{
++    return p->libmpv && p->libmpv_icc.len;
++}
++
+ // Returns whether the ICC profile was updated (even on failure)
+ static bool update_auto_profile(struct priv *p, int *events)
+ {
+     const struct gl_video_opts *opts = p->opts_cache->opts;
+-    if (!opts->icc_opts || !opts->icc_opts->profile_auto || p->icc_path)
++    // The host profile stands in for the auto profile; libmpv has no window
++    // to query, so querying would only unload it.
++    if (!opts->icc_opts || !opts->icc_opts->profile_auto || p->icc_path ||
++        has_host_icc(p))
+         return false;
+ 
+     MP_VERBOSE(p, "Querying ICC profile...\n");
+@@ -2546,17 +2597,20 @@ static int preinit(struct vo *vo)
+     p->stats = stats_ctx_create(p, vo->global, "vo/gpu-next");
  
      struct gl_video_opts *gl_opts = p->opts_cache->opts;
 -    struct ra_ctx_opts *ctx_opts = mp_get_config_group(vo, vo->global, &ra_ctx_conf);
@@ -210,7 +261,7 @@ index 2d95eb8..cc06ef1 100644
      p->hwdec_ctx = (struct ra_hwdec_ctx) {
          .log = p->log,
          .global = p->global,
-@@ -2156,16 +2192,25 @@ static int preinit(struct vo *vo)
+@@ -2564,16 +2618,28 @@ static int preinit(struct vo *vo)
      };
  
      vo->hwdec_devs = hwdec_devices_create();
@@ -228,31 +279,56 @@ index 2d95eb8..cc06ef1 100644
  
 -    if (gl_opts->shader_cache)
 +    // libmpv: the Vulkan render context already attached a shader cache
-+    // with the same options and file layout to this gpu.
-+    if (gl_opts->shader_cache && !p->libmpv)
++    // with the same options and file layout to this gpu. The D3D11 one has
++    // none, so the VO's own cache (which also stores the compiled DXBC) is
++    // used there, like in the windowed VO.
++    const bool ctx_cache = p->libmpv && !p->libmpv_vo_cache;
++    if (gl_opts->shader_cache && !ctx_cache)
          cache_init(vo, &p->shader_cache, 10 << 20, gl_opts->shader_cache_dir);
      if (gl_opts->icc_opts->cache)
          cache_init(vo, &p->icc_cache, 20 << 20, gl_opts->icc_opts->cache_dir);
  
 -    pl_gpu_set_cache(p->gpu, p->shader_cache.cache);
-+    if (!p->libmpv)
++    if (!ctx_cache)
 +        pl_gpu_set_cache(p->gpu, p->shader_cache.cache);
      p->rr = pl_renderer_create(p->pllog, p->gpu);
      p->queue = pl_queue_create(p->gpu);
      p->osd_fmt[SUBBITMAP_LIBASS] = pl_find_named_fmt(p->gpu, "r8");
-@@ -2527,7 +2572,10 @@ static void update_render_options(struct vo *vo)
-         req_frames += ceilf(pars->params.frame_mixer->kernel->radius) *
+@@ -2709,7 +2775,7 @@ static void update_icc_opts(struct priv *p, const struct mp_icc_opts *opts)
+     if (!opts)
+         return;
+ 
+-    if (!opts->profile_auto && !p->icc_path) {
++    if (!opts->profile_auto && !p->icc_path && !has_host_icc(p)) {
+         // Un-set any auto-loaded profiles if icc-profile-auto was disabled
+         update_icc(p, (bstr) {0});
+     }
+@@ -2724,8 +2790,9 @@ static void update_icc_opts(struct priv *p, const struct mp_icc_opts *opts)
+     p->icc_params.cache = p->icc_cache.cache;
+ 
+     if (!opts->profile || !opts->profile[0]) {
+-        // No profile enabled, un-load any existing profiles
+-        update_icc(p, (bstr) {0});
++        // No profile enabled, un-load any existing profiles; a host profile
++        // is re-applied with the new parameters instead.
++        update_icc(p, has_host_icc(p) ? bstrdup(NULL, p->libmpv_icc) : (bstr) {0});
+         TA_FREEP(&p->icc_path);
+         return;
+     }
+@@ -2907,8 +2974,11 @@ static void update_render_options(struct vo *vo)
                        (pars->params.skip_anti_aliasing ? 1 : 2);
      }
--    vo_set_queue_params(vo, 0, MPMIN(VO_MAX_REQ_FRAMES, req_frames));
-+    p->req_frames = MPMIN(VO_MAX_REQ_FRAMES, req_frames);
+     req_frames = MPMIN(VO_MAX_REQ_FRAMES, req_frames);
++    p->req_frames = req_frames;
+     // pl_queue also retains past frames for the symmetric mixing window,
+-    vo_set_queue_params(vo, 0, req_frames, 2 * req_frames - 1);
 +    // libmpv: applied to the real VO in libmpv_update_external().
 +    if (!p->libmpv)
-+        vo_set_queue_params(vo, 0, p->req_frames);
++        vo_set_queue_params(vo, 0, req_frames, 2 * req_frames - 1);
  
      pars->params.deband_params = opts->deband ? &pars->deband_params : NULL;
      pars->deband_params.iterations = opts->deband_opts->iterations;
-@@ -2650,3 +2698,261 @@ const struct vo_driver video_out_gpu_next = {
+@@ -3037,3 +3107,386 @@ const struct vo_driver video_out_gpu_next = {
      .uninit = uninit,
      .priv_size = sizeof(struct priv),
  };
@@ -263,12 +339,17 @@ index 2d95eb8..cc06ef1 100644
 +// libmpv render API backend (mpv_kit extension)
 +//
 +// Runs this renderer under mpv_render_context_render() with
-+// MPV_RENDER_API_TYPE_VULKAN. The Vulkan device import and target wrapping
-+// are shared with the gpu renderer (libmpv_gpu_context_vk); this part only
-+// adapts the render_backend_fns entry points to the VO code above, which
-+// operates on a private struct vo that carries no windowing state.
++// MPV_RENDER_API_TYPE_VULKAN or, on Windows, MPV_RENDER_API_TYPE_D3D11. The
++// device import and target wrapping are shared with the gpu renderer
++// (libmpv_gpu_context_vk / libmpv_gpu_context_d3d11); this part only adapts
++// the render_backend_fns entry points to the VO code above, which operates on
++// a private struct vo that carries no windowing state.
 +
++#include "mpv/render_gl.h" // mpv_opengl_drm_params_v2 (type only)
 +#include "mpv/render_vk.h"
++#if HAVE_D3D11
++#include "mpv/render_d3d11.h"
++#endif
 +#include "video/out/gpu/libmpv_gpu.h"
 +#include "video/out/libmpv.h"
 +
@@ -280,6 +361,11 @@ index 2d95eb8..cc06ef1 100644
 +    struct mp_image_params params;
 +    // Owned here: uninit() clears the VO's copy of the pointer.
 +    pl_log pllog;
++#if HAVE_D3D11 && defined(PL_HAVE_D3D11)
++    // D3D11: the libplacebo device on the host's ID3D11Device, the same one
++    // the context's ra_d3d11 uses. Owned here; destroyed before that ra.
++    pl_d3d11 d3d11;
++#endif
 +};
 +
 +static int libmpv_init(struct render_backend *ctx, mpv_render_param *params)
@@ -288,7 +374,19 @@ index 2d95eb8..cc06ef1 100644
 +    struct libmpv_priv *lp = ctx->priv;
 +
 +    char *api = get_mpv_render_param(params, MPV_RENDER_PARAM_API_TYPE, NULL);
-+    if (!api || strcmp(api, MPV_RENDER_API_TYPE_VULKAN) != 0)
++    const struct libmpv_gpu_context_fns *fns = NULL;
++    bool is_d3d11 = false;
++    if (api && strcmp(api, MPV_RENDER_API_TYPE_VULKAN) == 0) {
++        fns = &libmpv_gpu_context_vk;
++#if HAVE_D3D11 && defined(PL_HAVE_D3D11)
++    } else if (api && strcmp(api, MPV_RENDER_API_TYPE_D3D11) == 0) {
++        // The upstream D3D11 context creates the ra_d3d11 on the host device;
++        // pl_d3d11 is added on the same device below.
++        fns = &libmpv_gpu_context_d3d11;
++        is_d3d11 = true;
++#endif
++    }
++    if (!fns)
 +        return MPV_ERROR_NOT_IMPLEMENTED;
 +    const char *renderer =
 +        get_mpv_render_param(params, MPV_RENDER_PARAM_VULKAN_RENDERER, "gpu-next");
@@ -303,7 +401,7 @@ index 2d95eb8..cc06ef1 100644
 +    *lp->context = (struct libmpv_gpu_context) {
 +        .global = ctx->global,
 +        .log = ctx->log,
-+        .fns = &libmpv_gpu_context_vk,
++        .fns = fns,
 +    };
 +    int err = lp->context->fns->init(lp->context, params);
 +    if (err < 0)
@@ -319,8 +417,51 @@ index 2d95eb8..cc06ef1 100644
 +    struct priv *p = vo->priv;
 +    p->libmpv = true;
 +    p->ra_ctx = lp->context->ra_ctx;
-+    p->gpu = ra_pl_get(p->ra_ctx->ra);
++
++    // Hand the host's DRM render node to hwdec (VA-API). The gpu renderer's
++    // libmpv_gpu.c registers every native resource on the ra before
++    // gl_video_init_hwdecs(). preinit() below loads all hwdecs
++    // (libmpv load_all), so the resource must be on the ra before it, or
++    // hwdec_vaapi's create_drm_va_display() finds no render node. Only
++    // drm_params_v2 is registered: x11/wayland are disabled in mpv_kit builds
++    // and drm_draw_surface_size only serves the drmprime overlay (the host
++    // passes fd=-1, which skips it). The struct is copied like libmpv_gpu.c
++    // does; the fds stay owned by the host, which closes them after the render
++    // context is freed. (mpv_kit, Phase 16 HWD-03)
++    mpv_opengl_drm_params_v2 *drm =
++        get_mpv_render_param(params, MPV_RENDER_PARAM_DRM_DISPLAY_V2, NULL);
++    if (drm) {
++        drm = talloc_memdup(lp, drm, sizeof(*drm));
++        ra_add_native_resource(p->ra_ctx->ra, "drm_params_v2", drm);
++        MP_VERBOSE(ctx, "gpu-next: native resource drm_params_v2 (render_fd %d)\n",
++                   drm->render_fd);
++    }
++
 +    p->pllog = lp->pllog = mppl_log_create(lp, ctx->log);
++    if (!is_d3d11) {
++        p->gpu = ra_pl_get(p->ra_ctx->ra);
++    }
++#if HAVE_D3D11 && defined(PL_HAVE_D3D11)
++    else if (p->pllog) {
++        // The ra_d3d11 (hwdec mapping, upstream D3D11 context) and the
++        // pl_d3d11 (this renderer) must share the host's device, exactly as
++        // in gpu_next/context.c. No silent fallback to the gpu renderer: the
++        // API user asked for this one.
++        ID3D11Device *device = ra_d3d11_get_device(p->ra_ctx->ra);
++        if (device) {
++            lp->d3d11 = pl_d3d11_create(p->pllog, pl_d3d11_params(
++                .device = device,
++            ));
++            SAFE_RELEASE(device);
++        }
++        if (lp->d3d11) {
++            p->gpu = lp->d3d11->gpu;
++            p->libmpv_vo_cache = true;
++        } else {
++            MP_ERR(ctx, "Failed to create a libplacebo D3D11 context.\n");
++        }
++    }
++#endif
 +    if (!p->gpu || !p->pllog) {
 +        mp_mutex_destroy(&vo->params_mutex);
 +        lp->vo = NULL;
@@ -353,8 +494,16 @@ index 2d95eb8..cc06ef1 100644
 +    switch (param.type) {
 +    case MPV_RENDER_PARAM_ICC_PROFILE: {
 +        mpv_byte_array *data = param.data;
-+        // update_icc() takes ownership of the copy.
-+        update_icc(p, bstrdup(NULL, (bstr){data->data, data->size}));
++        // Runs on the render thread, like draw: no lock needed. An empty
++        // profile clears the host profile.
++        talloc_free(p->libmpv_icc.start);
++        p->libmpv_icc = data && data->size
++            ? bstrdup(p, (bstr){data->data, data->size}) : (bstr) {0};
++        // A user --icc-profile wins; the host profile returns if it is cleared.
++        if (!p->icc_path) {
++            // update_icc() takes ownership of the copy.
++            update_icc(p, bstrdup(NULL, p->libmpv_icc));
++        }
 +        return 0;
 +    }
 +    default:
@@ -379,7 +528,9 @@ index 2d95eb8..cc06ef1 100644
 +{
 +    struct libmpv_priv *lp = ctx->priv;
 +    struct priv *p = lp->vo->priv;
-+    // Same as VOCTRL_RESET: defer until the next new frame arrives.
++    // Immediate, unlike VOCTRL_RESET's deferred want_seek_reset: vo_libmpv
++    // also resets on VO uninit/recreate, where the new VO restarts frame ids
++    // below p->last_id and a deferred reset would keep the old file's frames.
 +    p->want_reset = true;
 +}
 +
@@ -392,7 +543,7 @@ index 2d95eb8..cc06ef1 100644
 +    if (vo) {
 +        // Options may have changed the interpolation radius.
 +        update_options(lp->vo);
-+        vo_set_queue_params(vo, 0, p->req_frames);
++        vo_set_queue_params(vo, 0, p->req_frames, 2 * p->req_frames - 1);
 +    }
 +}
 +
@@ -418,14 +569,51 @@ index 2d95eb8..cc06ef1 100644
 +    return 0;
 +}
 +
++#if HAVE_D3D11 && defined(PL_HAVE_D3D11)
++// Wraps MPV_RENDER_PARAM_D3D11_FBO for libplacebo. The texture's bind flags
++// decide what libplacebo may do with it, so "renderable" is checked here: a
++// texture without D3D11_BIND_RENDER_TARGET is the API user's mistake.
++static int wrap_d3d11_fbo(struct render_backend *ctx, pl_gpu gpu,
++                          mpv_render_param *params, pl_tex *out)
++{
++    mpv_d3d11_fbo *fbo =
++        get_mpv_render_param(params, MPV_RENDER_PARAM_D3D11_FBO, NULL);
++    if (!fbo || !fbo->tex)
++        return MPV_ERROR_INVALID_PARAMETER;
++
++    pl_tex tex = pl_d3d11_wrap(gpu, pl_d3d11_wrap_params(.tex = fbo->tex));
++    if (!tex)
++        return MPV_ERROR_UNSUPPORTED;
++    if (!tex->params.renderable) {
++        MP_ERR(ctx, "Texture was not created with D3D11_BIND_RENDER_TARGET\n");
++        pl_tex_destroy(gpu, &tex);
++        return MPV_ERROR_INVALID_PARAMETER;
++    }
++    *out = tex;
++    return 0;
++}
++#endif
++
 +static int libmpv_render(struct render_backend *ctx, mpv_render_param *params,
 +                         struct vo_frame *frame)
 +{
 +    struct libmpv_priv *lp = ctx->priv;
 +    struct priv *p = lp->vo->priv;
 +
-+    struct ra_tex *tex;
-+    int err = lp->context->fns->wrap_fbo(lp->context, params, &tex);
++    pl_tex fbo = NULL;
++    pl_tex d3d11_fbo = NULL; // D3D11: wrapped here, destroyed below
++    int err = 0;
++#if HAVE_D3D11 && defined(PL_HAVE_D3D11)
++    if (lp->d3d11) {
++        err = wrap_d3d11_fbo(ctx, p->gpu, params, &d3d11_fbo);
++        fbo = d3d11_fbo;
++    } else
++#endif
++    {
++        struct ra_tex *tex;
++        err = lp->context->fns->wrap_fbo(lp->context, params, &tex);
++        fbo = err < 0 ? NULL : tex->priv; // the pl_tex wrapped by mppl_wrap_tex()
++    }
 +    if (err < 0)
 +        return err;
 +
@@ -433,7 +621,7 @@ index 2d95eb8..cc06ef1 100644
 +    // The host's image is a plain sRGB-encoded RGB surface, like a Vulkan
 +    // SDR swapchain image.
 +    p->libmpv_target = (struct pl_swapchain_frame) {
-+        .fbo = tex->priv, // the pl_tex wrapped by mppl_wrap_tex()
++        .fbo = fbo,
 +        .flipped = flip,
 +        .color_repr = pl_color_repr_rgb,
 +        .color_space = {
@@ -444,7 +632,15 @@ index 2d95eb8..cc06ef1 100644
 +    draw_frame(lp->vo, frame);
 +    p->libmpv_target = (struct pl_swapchain_frame) {0};
 +
-+    lp->context->fns->done_frame(lp->context, frame->display_synced);
++    if (d3d11_fbo) {
++        // render_d3d11.h: everything is submitted before this returns and no
++        // reference to the host texture is kept.
++        pl_gpu_flush(p->gpu);
++        pl_tex_destroy(p->gpu, &d3d11_fbo);
++    }
++
++    if (!lp->context->fns->done_frame(lp->context, frame->display_synced))
++        return MPV_ERROR_GENERIC;
 +    return 0;
 +}
 +
@@ -469,8 +665,8 @@ index 2d95eb8..cc06ef1 100644
 +{
 +    struct libmpv_priv *lp = ctx->priv;
 +    struct priv *p = lp->vo->priv;
-+    copy_frame_info_to_mp(&p->perf_fresh, &out->fresh);
-+    copy_frame_info_to_mp(&p->perf_redraw, &out->redraw);
++    copy_frame_info_to_mp(&p->perf_fresh, &out->fresh, &p->hwdec.perf, &p->sw_upload_perf);
++    copy_frame_info_to_mp(&p->perf_redraw, &out->redraw, NULL, NULL);
 +}
 +
 +static void libmpv_destroy(struct render_backend *ctx)
@@ -487,6 +683,11 @@ index 2d95eb8..cc06ef1 100644
 +        lp->vo = NULL;
 +    }
 +    ctx->hwdec_devs = NULL;
++#if HAVE_D3D11 && defined(PL_HAVE_D3D11)
++    // After the renderer and the hwdec mappers, before the context's
++    // ra_d3d11 (VO -> pl_d3d11 -> ra, as in gpu_next/context.c).
++    pl_d3d11_destroy(&lp->d3d11);
++#endif
 +    pl_log_destroy(&lp->pllog);
 +
 +    if (lp->context) {
@@ -515,7 +716,7 @@ index 2d95eb8..cc06ef1 100644
 +
 +#endif
 diff --git a/video/out/vo_libmpv.c b/video/out/vo_libmpv.c
-index a91016d..e0d3afd 100644
+index 558a1de..aaf4bd1 100644
 --- a/video/out/vo_libmpv.c
 +++ b/video/out/vo_libmpv.c
 @@ -7,6 +7,7 @@
@@ -526,7 +727,18 @@ index a91016d..e0d3afd 100644
  #include "mpv_talloc.h"
  #include "common/common.h"
  #include "misc/bstr.h"
-@@ -112,6 +113,10 @@ struct mpv_render_context {
+@@ -27,6 +28,10 @@
+ 
+ #include "libmpv.h"
+ 
++#if HAVE_VULKAN
++#include "mpv/render_vk.h"
++#endif
++
+ #if HAVE_MACOS_COCOA_CB
+ #include "osdep/mac/app_bridge.h"
+ #endif
+@@ -112,6 +117,10 @@ struct mpv_render_context {
  };
  
  const struct render_backend_fns *render_backends[] = {
@@ -537,3 +749,23 @@ index a91016d..e0d3afd 100644
      &render_backend_gpu,
      &render_backend_sw,
      NULL
+@@ -478,6 +487,19 @@ int mpv_render_context_get_info(mpv_render_context *ctx,
+         res = 0;
+         break;
+     }
++#if HAVE_VULKAN
++    case MPV_RENDER_PARAM_VULKAN_RENDERER: {
++        // mpv_kit: which renderer the context was created with, so the API
++        // user can tell gpu-next from a fallback (or an older libmpv, which
++        // returns MPV_ERROR_NOT_IMPLEMENTED here).
++        const char **name = param.data;
++        const struct render_backend_fns *fns = ctx->renderer->fns;
++        *name = fns == &render_backend_gpu_next ? "gpu-next" :
++                fns == &render_backend_gpu ? "gpu" : "sw";
++        res = 0;
++        break;
++    }
++#endif
+     default:;
+     }
+ 

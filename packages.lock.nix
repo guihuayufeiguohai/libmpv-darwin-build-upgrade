@@ -27,14 +27,13 @@
     url = "https://github.com/KhronosGroup/glslang/archive/refs/tags/16.6.0.tar.gz";
     sha256 = "9c09b901149c729df745057dafa815278aaa101b84d2b6e14f16a42de52f97f2";
   };
-  # libplacebo 7.360.1: the Vulkan route pins this exact version because
-  # mpv_kit's Vulkan render-backend patches and glslang meson seds target it
-  # (7.349.0's glslang detection is missing find_library('glslang') and links
-  # nothing -> undefined symbols). The existing GL build keeps 7.349.0.
+  # libplacebo 7.387.0: mpv 0.42 hard-requires >= 7.387.0. The 16 backports
+  # mpv_kit used with 7.360.1 were all ancestors of 7.387.0 and are gone.
+  # Same tarball + hash as mpv_kit 0.42's deps.sh (note .tar.bz2 here).
   libplacebo360 = {
-    version = "7.360.1";
-    url = "https://code.videolan.org/videolan/libplacebo/-/archive/v7.360.1/libplacebo-v7.360.1.tar.gz";
-    sha256 = "14c0a99f4b01557ec9826ce6b1d52f6de21be274ba03fd5aab7307f18766dc39";
+    version = "7.387.0";
+    url = "https://code.videolan.org/videolan/libplacebo/-/archive/v7.387.0/libplacebo-v7.387.0.tar.bz2";
+    sha256 = "14ceeeb14d1c08fcdb1a782a06129da11f842c6fddbf3a43c1c4061406ad03d2";
   };
   # libplacebo 7.360.1 needs fast_float >= 8.x (7.349.0 used 5.2.0).
   libplacebo360-3rdparty-fast_float = {
@@ -43,9 +42,9 @@
     sha256 = "71bb9e865b888df01351558db5a39586d13ea97ada162156b3a07784d8c1b26b";
   };
   dav1d = {
-    version = "1.2.1";
-    url = "https://code.videolan.org/videolan/dav1d/-/archive/1.2.1/dav1d-1.2.1.tar.bz2";
-    sha256 = "a4003623cdc0109dec3aac8435520aa3fb12c4d69454fa227f2658cdb6dab5fa";
+    version = "1.5.4";
+    url = "https://downloads.videolan.org/pub/videolan/dav1d/1.5.4/dav1d-1.5.4.tar.xz";
+    sha256 = "686616b7c69eb88d44459391ab25cac13b6647a3b288835c5784e71c1514a5c5";
   };
   ffmpeg = {
     version = "7.0.2";
@@ -80,24 +79,38 @@
     sha256 = "mgf3ddt3yjmYBd2D0WeEnhgxKNjrEbjYnDx2t4YCfU8=";
   };
   freetype = {
-    version = "2.13.2";
-    url = "https://downloads.sourceforge.net/project/freetype/freetype2/2.13.2/freetype-2.13.2.tar.xz";
-    sha256 = "12991c4e55c506dd7f9b765933e62fd2be2e06d421505d7950a132e4f1bb484d";
+    version = "2.14.3";
+    url = "https://downloads.sourceforge.net/project/freetype/freetype2/2.14.3/freetype-2.14.3.tar.xz";
+    sha256 = "36bc4f1cc413335368ee656c42afca65c5a3987e8768cc28cf11ba775e785a5f";
   };
   fribidi = {
-    version = "1.0.13";
-    url = "https://github.com/fribidi/fribidi/releases/download/v1.0.13/fribidi-1.0.13.tar.xz";
-    sha256 = "7fa16c80c81bd622f7b198d31356da139cc318a63fc7761217af4130903f54a2";
+    version = "1.0.17";
+    url = "https://github.com/fribidi/fribidi/releases/download/v1.0.17/fribidi-1.0.17.tar.xz";
+    sha256 = "6949dcde27d41cebad1fd741fcafc36d55a1020d2d872d4a6eb3914caabbada2";
   };
   harfbuzz = {
-    version = "8.1.1";
-    url = "https://github.com/harfbuzz/harfbuzz/archive/8.1.1.tar.gz";
-    sha256 = "b16e6bc0fc7e6a218583f40c7d201771f2e3072f85ef6e9217b36c1dc6b2aa25";
+    version = "14.6.0";
+    url = "https://github.com/harfbuzz/harfbuzz/releases/download/14.6.0/harfbuzz-14.6.0.tar.xz";
+    sha256 = "d07a007327277708a2a73ae437887cdbaf282937f6d03ca5467723e9099af586";
   };
   libass = {
-    version = "0.17.1";
-    url = "https://github.com/libass/libass/releases/download/0.17.1/libass-0.17.1.tar.xz";
-    sha256 = "f0da0bbfba476c16ae3e1cfd862256d30915911f7abaa1b16ce62ee653192784";
+    version = "0.17.5";
+    url = "https://github.com/libass/libass/releases/download/0.17.5/libass-0.17.5.tar.xz";
+    sha256 = "2dca25c0e0c837ddf00b52011b3f82cac1e4ddd3ad018227806b0c2288864acc";
+  };
+  # libbluray 1.5.1 built from source (replacing the prebuilt mpvkit 1.4.0
+  # xcframework). Same version + hash as mpv_kit 0.42's deps.sh.
+  libbluray = {
+    version = "1.5.1";
+    url = "https://code.videolan.org/videolan/libbluray/-/archive/1.5.1/libbluray-1.5.1.tar.bz2";
+    sha256 = "0f415b559d7f074ba78db259f61c3c61458057263a0181aaafdee1856b0fb17f";
+  };
+  # libudfread: UDF filesystem reader required by libbluray 1.5.1. Built from
+  # source (mk-pkg-libudfread); libbluray links it via pkg-config.
+  libudfread = {
+    version = "1.2.0";
+    url = "https://download.videolan.org/pub/videolan/libudfread/libudfread-1.2.0.tar.xz";
+    sha256 = "bb477cbd4cfbfc7787d9d05b71ee5e70430f5cfebf1297497f7e83547958050f";
   };
   libogg = {
     version = "1.3.5";
@@ -183,23 +196,34 @@
     sha256 = "164688b63f11a6e4f6d945057fc5c57d5eefb97973d0029fb0303744e10839ff";
   };
   libxml2 = {
-    version = "2.11.5";
-    url = "https://download.gnome.org/sources/libxml2/2.11/libxml2-2.11.5.tar.xz";
-    sha256 = "3727b078c360ec69fa869de14bd6f75d7ee8d36987b071e6928d4720a28df3a6";
+    version = "2.15.4";
+    url = "https://download.gnome.org/sources/libxml2/2.15/libxml2-2.15.4.tar.xz";
+    sha256 = "98087fd181d9070724f3fbc65c7377db03038eb92bd882374daff44940138821";
   };
   mbedtls = {
-    version = "3.4.1";
-    url = "https://github.com/Mbed-TLS/mbedtls/archive/refs/tags/v3.4.1.tar.gz";
-    sha256 = "a420fcf7103e54e775c383e3751729b8fb2dcd087f6165befd13f28315f754f5";
+    version = "3.6.7";
+    url = "https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.7/mbedtls-3.6.7.tar.bz2";
+    sha256 = "a7e8bcbec0e6f761b4af24f25677626b35f762f68eef79c08677a363212d11f6";
   };
   mpv = {
-    version = "0.41.0";
-    url = "https://github.com/mpv-player/mpv/archive/refs/tags/v0.41.0.tar.gz";
-    # mpv 0.41.0 is pinned by NAR hash (SRI) rather than raw tarball hash.
+    version = "0.42.0";
+    url = "https://github.com/mpv-player/mpv/archive/refs/tags/v0.42.0.tar.gz";
+    # mpv 0.42.0 is pinned by NAR hash (SRI) rather than raw tarball hash.
     # This value is taken verbatim from nixpkgs' `mpv-unwrapped`
-    # (pkgs/by-name/mp/mpv-unwrapped/package.nix), which pins version 0.41.0
+    # (pkgs/by-name/mp/mpv-unwrapped/package.nix), which pins version 0.42.0
     # via fetchFromGitHub and therefore uses the same NAR/extracted-tree
     # hashing scheme as `pkgs.fetchzip` in nix/utils/fetch-tarball.
+    narHash = "sha256-kOVHFAuwGpV+Zz04FnzvjPq2tmEpvSDkHWUXoinEeSQ=";
+  };
+  # mpv 0.41.0 for the OpenGL build only (mk-pkg-mpv). The Vulkan build moved
+  # to 0.42 above; the OpenGL build stays on 0.41 because its
+  # mpv-041-libmpv-renderer-selection.patch (GL renderer selection) has not
+  # been rebased onto 0.42's reworked vo_gpu_next.c yet, and the OpenGL build
+  # is not exercised by CI. Kept as a separate lock entry so the OpenGL path
+  # remains byte-for-byte unchanged.
+  mpv041 = {
+    version = "0.41.0";
+    url = "https://github.com/mpv-player/mpv/archive/refs/tags/v0.41.0.tar.gz";
     narHash = "sha256-gJWqfvPE6xOKlgj2MzZgXiyOKxksJlY/tL6T/BeG19c=";
   };
   uchardet = {

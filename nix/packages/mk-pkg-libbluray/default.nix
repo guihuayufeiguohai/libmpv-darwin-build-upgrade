@@ -5,76 +5,55 @@
 }:
 let
   name = "libbluray";
-  packageLock = {
-    version = "1.4.0-ci-fix";
-    # url = "https://github.com/mpvkit/libbluray-build/releases/download/1.4.0/Libbluray.xcframework.zip";
-    # sha256 = "bc037d34e2b0b5ab7f202fb371f5fb298136cc66fdf406c2172185d06f53f18d"; # nix-prefetch-url
-  };
+  packageLock = (import ../../../packages.lock.nix).${name};
   inherit (packageLock) version;
+
   callPackage = pkgs.lib.callPackageWith { inherit pkgs os arch variant; };
+  nativeFile = callPackage ../../utils/native-file/default.nix { };
+  crossFile = callPackage ../../utils/cross-file/default.nix { };
+  # libbluray 1.5.1 links libudfread via pkg-config (dependency('libudfread',
+  # version: '>= 1.2.0') is required), so it has to be in buildInputs.
+  libudfread = callPackage ../mk-pkg-libudfread/default.nix { };
+
   pname = import ../../utils/name/package.nix name;
-  src = ../../../Frameworks/Libbluray.xcframework.zip;
-  # src = pkgs.fetchurl { inherit (packageLock) url sha256; };
+  src = callPackage ../../utils/fetch-tarball/default.nix {
+    name = "${pname}-source-${version}";
+    inherit (packageLock) url sha256;
+  };
 in
 pkgs.stdenvNoCC.mkDerivation {
   name = "${pname}-${os}-${arch}-${variant}-${version}";
-  inherit version src;
-  nativeBuildInputs = [ pkgs.unzip ];
-  dontConfigure = true;
-  dontBuild = true;
-
+  pname = pname;
+  inherit version;
+  inherit src;
+  dontUnpack = true;
+  enableParallelBuilding = true;
+  nativeBuildInputs = [
+    pkgs.meson
+    pkgs.ninja
+    pkgs.pkg-config
+  ];
+  buildInputs = [ libudfread ];
+  configurePhase = ''
+    meson setup build $src \
+      --native-file ${nativeFile} \
+      --cross-file ${crossFile} \
+      --prefix=$out \
+      -Ddefault_library=static \
+      -Denable_docs=false \
+      -Denable_tools=false \
+      -Denable_devtools=false \
+      -Denable_examples=false \
+      -Dbdj_jar=disabled \
+      -Dfreetype=disabled \
+      -Dfontconfig=disabled \
+      -Dlibxml2=disabled \
+      -Dembed_udfread=false
+  '';
+  buildPhase = ''
+    meson compile -vC build
+  '';
   installPhase = ''
-  # 打印解压根目录和框架内容，便于调试
-  echo "Build directory contents:"
-  ls -l
-  echo "Framework bundle:"
-  ls -R ./ios-arm64/Libbluray.framework || true
-  echo "---"
-
-  mkdir -p $out/include/libbluray $out/lib $out/lib/pkgconfig
-
-  case ${os} in
-    macos)
-      bundle="./macos-arm64_x86_64/Libbluray.framework"
-      ;;
-    ios)
-      bundle="./ios-arm64/Libbluray.framework"
-      ;;
-    iossimulator)
-    bundle="./ios-arm64_x86_64-simulator/Libbluray.framework"
-    ;;
-  maccatalyst)  # 以防万一你将来需要
-    bundle="./ios-arm64_x86_64-maccatalyst/Libbluray.framework"
-    ;;
-  esac
-
-  # 复制头文件
-    # 创建 include/libbluray 目录并复制头文件
-  mkdir -p $out/include/libbluray
-  if [ -d "$bundle/Headers" ]; then
-    cp -r "$bundle/Headers/." "$out/include/libbluray/"
-  else
-    echo "Error: Headers not found in $bundle"
-    exit 1
-  fi
-
-  # 复制静态库并重命名
-  cp "$bundle/Libbluray" "$out/lib/libbluray.a"
-
-  # 创建 pkg-config 文件
-  cat > "$out/lib/pkgconfig/libbluray.pc" << 'PKGCONFIG'
-prefix=@out@
-exec_prefix=''${prefix}
-libdir=''${exec_prefix}/lib
-includedir=''${prefix}/include
-
-Name: libbluray
-Description: Blu-ray disc playback library
-Version: @version@
-Requires:
-Libs: -L''${libdir} -lbluray
-Cflags: -I''${includedir}
-PKGCONFIG
-  sed -i "s|@out@|$out|g; s|@version@|${version}|g" "$out/lib/pkgconfig/libbluray.pc"
-'';
+    meson install -C build
+  '';
 }

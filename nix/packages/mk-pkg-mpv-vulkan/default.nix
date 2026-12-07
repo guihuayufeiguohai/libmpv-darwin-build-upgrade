@@ -115,6 +115,10 @@ let
   # The OpenGL build enables it for variant=video; the Vulkan build needs it
   # too, otherwise already-supported Blu-ray images regress.
   libbluray = callPackage ../mk-pkg-libbluray/default.nix { variant = "video"; };
+  # libbluray.pc carries Requires.private: libudfread, so libudfread.pc must
+  # also be on the pkg-config path for mpv's dependency('libbluray') to resolve
+  # against the static archive.
+  libudfread = callPackage ../mk-pkg-libudfread/default.nix { };
 
   nativeBuildInputs = [
     pkgs.meson
@@ -142,22 +146,19 @@ let
     # Ported to mpv 0.41: audio tap + iOS shared-AVAudioSession refcounting.
     patch -p1 <${../../../patches/mpv-041-audiounit.patch}
 
-    # Ported to mpv 0.41: HTTP/HTTPS Blu-ray streaming + autodetect.
-    patch -p1 <${../../../patches/mpv-041-bluray-http.patch}
+    # HTTP/HTTPS Blu-ray streaming + autodetect. mpv 0.42 upstream already has
+    # mpv_kit's segment mapping + bd_read_ext fill_buffer, but NOT the HTTP
+    # ISO reader -- re-ported from the 0.41 bluray-http patch (see
+    # mpv-042-bluray-http.patch).
+    patch -p1 <${../../../patches/mpv-042-bluray-http.patch}
 
-    # Vulkan render API for vo_libmpv (mpv_kit backends). These are the
-    # private MPV_RENDER_API_TYPE_VULKAN extension that media_kit's new
-    # TextureHW will drive. They REPLACE the GL renderer-selection patch used
-    # by the OpenGL build (that patch conflicts with 0004).
-    patch -p1 <${../../../patches/mpv-041-vulkan-0001-render-backend.patch}
-    patch -p1 <${../../../patches/mpv-041-vulkan-0002-hwdec-extensions.patch}
-    # Persistent pl_cache on the imported Vulkan pl_gpu. Without it every
-    # fresh start recompiles all SPIR-V shaders (~0.4 s / a few dropped
-    # frames); with it mpv_kit measured 0 dropped frames on later starts.
-    # Same position as mpv_kit's own 0001->0002->0003->0004->0005 sequence.
-    patch -p1 <${../../../patches/mpv-041-vulkan-0003-shader-cache.patch}
-    patch -p1 <${../../../patches/mpv-041-vulkan-0004-gpu-next.patch}
-    patch -p1 <${../../../patches/mpv-041-vulkan-0005-get-info.patch}
+    # Vulkan render API for vo_libmpv (mpv_kit backends). Rebased onto mpv
+    # 0.42 by taking mpv_kit v0.1.3's four patches verbatim (0001/0002/0003/
+    # 0004). The old 0.41-era 0005 (get-info) folded into 0004 here.
+    patch -p1 <${../../../patches/mpv-042-vulkan-0001-render-backend.patch}
+    patch -p1 <${../../../patches/mpv-042-vulkan-0002-hwdec-extensions.patch}
+    patch -p1 <${../../../patches/mpv-042-vulkan-0003-shader-cache.patch}
+    patch -p1 <${../../../patches/mpv-042-vulkan-0004-gpu-next.patch}
 
     # Register the Objective-C compiler unconditionally on darwin. mpv gates
     # add_languages('objc') on the macOS SDK probe, which needs xcrun, which
@@ -190,15 +191,10 @@ let
     # cache is empty" / "reject SPS, 1048 bytes") while doing nothing. 0014's
     # diagnostic trace has served its purpose and is removed too.
 
-    # PGS/VobSub bitmaps are SDR graphics, but gpu-next's SUBBITMAP_BGRA path
-    # inherits the video color space (ol->color = src->params.color). On
-    # HDR/PQ/DV video the sRGB subtitle white is therefore interpreted as PQ
-    # white -> dead white (super bright). --image-subs-hdr-peak only adjusts
-    # the peak, not the transfer function, so it cannot fix this. Add
-    # --image-subs-colorspace=video|sdr|auto (default video). App sets it to
-    # "auto" so HDR keeps the bitmap in sRGB with an independent white level.
-    # Ref: upstream mpv issue #18286.
-    patch -p1 <${../../../patches/mpv-041-vulkan-0010-pgs-colorspace.patch}
+    # 0010 (PGS/VobSub dead-white on HDR) is dropped: mpv 0.42 reworked
+    # subtitle colors into bgra_overlay_color()/libass_overlay_color(), which
+    # default image subtitles to sRGB unless the video_color_space flag is set
+    # -- exactly what this patch used to add. No patch needed on 0.42.
 
     # Subtitles: PGS/VobSub bitmaps only carry the "show" command at the start
     # of a line. The default preroll window is 1s (and in "index" mode it is
@@ -224,30 +220,13 @@ let
     # video=eof -- the Blu-ray "resume freezes on the last frame" bug.
     patch -p1 <${../../../patches/mpv-041-vulkan-0015-hwdec-keyframe-seek.patch}
 
-    # 0016: add stream_rebase_position() and call it after a Blu-ray seek.
-    # A BD seek swaps the whole byte stream; without resetting pos the slave
-    # demuxer (mpegts via lavf) carries its parser state and the SPS/PPS
-    # parsed before the seek across it, so the first frames after landing fail
-    # to decode. This is the root cause behind 0007/0009 (ported from mpv_kit
-    # 0.41, v0.1.0-dev.9).
-    patch -p1 <${../../../patches/mpv-041-vulkan-0016-bd-seek-rebase.patch}
-
-    # NOTE: do NOT map bd_tell_time/bd_seek_time through CLIP_INFO in_time/
-    # start_time here. bd_tell_time() already returns playlist time (0-based),
-    # and bd_seek_time() already accepts playlist time. A first attempt
-    # (0017) subtracted in_time and produced a hugely negative base_time
-    # ("reset to time: -4185") that pinned the progress bar to 0:00 and broke
-    # seeks (they landed past EOF -> decode failures -> software fallback).
-    # The 12 s start offset, if it reappears, is a separate issue, not a
-    # bd_tell_time domain problem.
-
-    # 0018: on non-seekable streams (libbluray), av_seek_frame(-1) in
-    # demux_drop_buffers_lavf is a no-op and leaves the avio position stale, so
-    # after a disc seek the mpegts demuxer reuses the pre-seek SPS/PPS and
-    # VideoToolbox fails every frame with -12909 -> software fallback. Resync
-    # avio to stream_tell() (which 0016 zeroes) so mpegts detects the jump.
-    # Ported from mpv_kit 0.41 demux_lavf.c.
-    patch -p1 <${../../../patches/mpv-041-vulkan-0018-lavf-drop-buffers-avio-resync.patch}
+    # 0016 (stream_rebase_position) and 0018 (avio resync on non-seekable
+    # streams) are dropped: mpv 0.42 upstream absorbed both (stream.c's
+    # stream_rebase_position, demux_lavf.c's avio_seek resync) together with
+    # mpv_kit's segment mapping (STREAM_CTRL_GET_SEGMENTS + in_time/start_time
+    # rebasing), so Blu-ray seek no longer loses SPS/PPS and playback starts
+    # at 0:00 out of the box. Only the HTTP/HTTPS ISO streaming capability
+    # (bluray-http) is not upstream and must be re-ported (see below).
 
     cd -
 
@@ -286,7 +265,7 @@ pkgs.stdenvNoCC.mkDerivation {
   # through `dependency('vulkan', version: '>= 1.3.238')`, and without a
   # vulkan.pc that lookup fails silently and Vulkan is dropped from the build.
   buildInputs =
-    [ ffmpeg libplacebo libass uchardet vulkanSdk libbluray ];
+    [ ffmpeg libplacebo libass uchardet vulkanSdk libbluray libudfread ];
   configurePhase = ''
     set -o pipefail
 

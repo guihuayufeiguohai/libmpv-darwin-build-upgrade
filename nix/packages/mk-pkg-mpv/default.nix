@@ -7,7 +7,9 @@
 
 let
   name = "mpv";
-  packageLock = (import ../../../packages.lock.nix).${name};
+  # OpenGL build stays on mpv 0.41 (lock.mpv041); the Vulkan build (mk-pkg-
+  # mpv-vulkan) uses lock.mpv = 0.42.
+  packageLock = (import ../../../packages.lock.nix).mpv041;
   inherit (packageLock) version;
 
   variants = import ../../utils/constants/variants.nix;
