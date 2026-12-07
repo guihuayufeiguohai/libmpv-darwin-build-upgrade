@@ -232,15 +232,14 @@ let
     # 0.41, v0.1.0-dev.9).
     patch -p1 <${../../../patches/mpv-041-vulkan-0016-bd-seek-rebase.patch}
 
-    # 0017: map bd_tell_time/bd_seek_time between raw clip time and playlist
-    # time. bd_tell_time() returns the clip's in_time-based timestamp plus the
-    # title offset, but demux_disc feeds it into p->base_time, so a non-zero
-    # in_time starts playback at ~in_time seconds instead of 0:00 (the 12 s
-    # start offset). bd_seek_time() has the mirror bug (seeks land in_time
-    # early). Fix both through BLURAY_CLIP_INFO in_time/start_time. This is
-    # the same root-cause fix mpv_kit landed in 0.42 via segment mapping,
-    # done here with a smaller footprint at the control level.
-    patch -p1 <${../../../patches/mpv-041-vulkan-0017-bd-time-domain.patch}
+    # NOTE: do NOT map bd_tell_time/bd_seek_time through CLIP_INFO in_time/
+    # start_time here. bd_tell_time() already returns playlist time (0-based),
+    # and bd_seek_time() already accepts playlist time. A first attempt
+    # (0017) subtracted in_time and produced a hugely negative base_time
+    # ("reset to time: -4185") that pinned the progress bar to 0:00 and broke
+    # seeks (they landed past EOF -> decode failures -> software fallback).
+    # The 12 s start offset, if it reappears, is a separate issue, not a
+    # bd_tell_time domain problem.
 
     cd -
 
