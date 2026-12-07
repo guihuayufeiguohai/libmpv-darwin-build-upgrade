@@ -241,6 +241,14 @@ let
     # The 12 s start offset, if it reappears, is a separate issue, not a
     # bd_tell_time domain problem.
 
+    # 0018: on non-seekable streams (libbluray), av_seek_frame(-1) in
+    # demux_drop_buffers_lavf is a no-op and leaves the avio position stale, so
+    # after a disc seek the mpegts demuxer reuses the pre-seek SPS/PPS and
+    # VideoToolbox fails every frame with -12909 -> software fallback. Resync
+    # avio to stream_tell() (which 0016 zeroes) so mpegts detects the jump.
+    # Ported from mpv_kit 0.41 demux_lavf.c.
+    patch -p1 <${../../../patches/mpv-041-vulkan-0018-lavf-drop-buffers-avio-resync.patch}
+
     cd -
 
     cp -r $src $out
