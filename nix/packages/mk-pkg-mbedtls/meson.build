@@ -20,6 +20,11 @@ options.add_cmake_defines({
     'USE_STATIC_MBEDTLS_LIBRARY': false,
     'USE_SHARED_MBEDTLS_LIBRARY': true,
     'LINK_WITH_PTHREAD': true,
+    # mbedtls 3.6 defaults these ON; cross-compiling turns warnings into
+    # errors and pulls in programs/tests we do not ship. Match mpv_kit.
+    'ENABLE_PROGRAMS': false,
+    'ENABLE_TESTING': false,
+    'MBEDTLS_FATAL_WARNINGS': false,
 })
 
 mbedtls = cmake.subproject('mbedtls',
