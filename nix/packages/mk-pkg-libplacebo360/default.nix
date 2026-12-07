@@ -56,7 +56,13 @@ let
     export src=$PWD/src
     chmod -R 777 $src
 
-    rm -rf $src/3rdparty
+    # 7.387.0 vendors 3rdparty/json.h (a single-header JSON lib that
+    # src/json.h includes as '../3rdparty/json.h'); the source tarball ships
+    # it but leaves the git-submodule dirs empty. Only replace those empty
+    # submodule dirs -- do NOT wipe the whole 3rdparty tree, or json.h is
+    # lost and the build fails with "fatal error: '../3rdparty/json.h'".
+    rm -rf $src/3rdparty/fast_float $src/3rdparty/glad $src/3rdparty/jinja \
+           $src/3rdparty/markupsafe $src/3rdparty/Vulkan-Headers
     mkdir -p $src/3rdparty
 
     cp -r ${thirdPartySources.fast_float} $src/3rdparty/fast_float
