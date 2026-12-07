@@ -1,0 +1,37 @@
+Subject: [PATCH] libbluray: drop DiskArbitration for iOS/macOS
+
+libbluray 1.5.1's darwin branch links DiskArbitration (macOS-only
+physical optical drive detection) and compiles mount_darwin.c which
+includes <DiskArbitration/DADisk.h>. iOS has no DiskArbitration framework
+and no optical drive, so the appleframeworks dependency lookup fails.
+
+Use the generic mount.c instead (we play ISO images, not physical
+discs) and link only CoreFoundation, which both platforms provide.
+
+---
+--- a/meson.build
++++ b/meson.build
+@@ -53,8 +53,11 @@
+ endif
+ 
+ if host_machine.system() == 'darwin'
++    # DiskArbitration is macOS-only (physical optical drive detection);
++    # iOS has neither the framework nor the use case, so link only
++    # CoreFoundation which both platforms provide.
+     extra_dependencies += dependency('appleframeworks',
+-        modules: ['CoreFoundation', 'DiskArbitration'])
++        modules: ['CoreFoundation'])
+ elif host_machine.system() == 'netbsd'
+     test_args += '-D_NETBSD_SOURCE'
+ elif host_machine.system() == 'openbsd'
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -77,7 +77,7 @@
+         'file/dirs_darwin.c',
+         'file/dl_posix.c',
+         'file/file_posix.c',
+-        'file/mount_darwin.c',
++        'file/mount.c',
+     )
+ else
+     libbluray_src += files(

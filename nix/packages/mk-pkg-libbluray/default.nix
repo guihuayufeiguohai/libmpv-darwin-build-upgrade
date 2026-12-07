@@ -20,12 +20,24 @@ let
     name = "${pname}-source-${version}";
     inherit (packageLock) url sha256;
   };
+  # libbluray 1.5.1's darwin branch links DiskArbitration (macOS-only) and
+  # compiles mount_darwin.c; iOS has neither. Drop them for the generic
+  # mount.c + CoreFoundation only.
+  patchedSource = pkgs.runCommand "${pname}-patched-source-${version}" { } ''
+    cp -r ${src} src
+    export src=$PWD/src
+    chmod -R 777 $src
+    cd $src
+    patch -p1 <${./libbluray-1.5.1-no-diskarbitration.patch}
+    cd -
+    cp -r $src $out
+  '';
 in
 pkgs.stdenvNoCC.mkDerivation {
   name = "${pname}-${os}-${arch}-${variant}-${version}";
   pname = pname;
   inherit version;
-  inherit src;
+  src = patchedSource;
   dontUnpack = true;
   enableParallelBuilding = true;
   nativeBuildInputs = [
