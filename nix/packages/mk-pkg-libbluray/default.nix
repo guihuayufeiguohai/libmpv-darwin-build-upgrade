@@ -11,6 +11,10 @@ let
   callPackage = pkgs.lib.callPackageWith { inherit pkgs os arch variant; };
   nativeFile = callPackage ../../utils/native-file/default.nix { };
   crossFile = callPackage ../../utils/cross-file/default.nix { };
+  # meson's darwin_get_object_archs() shells out to a bare `lipo` from $PATH
+  # when find_library() resolves libudfread; without this `meson setup` dies
+  # with FileNotFoundError: 'lipo' (same fix as libplacebo/freetype/mpv).
+  xctoolchainLipo = callPackage ../../utils/xctoolchain/lipo.nix { };
   # libbluray 1.5.1 links libudfread via pkg-config (dependency('libudfread',
   # version: '>= 1.2.0') is required), so it has to be in buildInputs.
   libudfread = callPackage ../mk-pkg-libudfread/default.nix { };
@@ -44,6 +48,7 @@ pkgs.stdenvNoCC.mkDerivation {
     pkgs.meson
     pkgs.ninja
     pkgs.pkg-config
+    xctoolchainLipo
   ];
   buildInputs = [ libudfread ];
   configurePhase = ''
