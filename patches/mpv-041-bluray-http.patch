@@ -160,26 +160,6 @@ index 42a27b5..7989824 100644
  
      if (!check_disc_info(s)) {
          ret = STREAM_UNSUPPORTED;
-@@ -486,6 +572,19 @@ static int bluray_stream_open_internal(stream_t *s)
- 
-     select_initial_title(s, bd_get_main_title(bd));
- 
-+    // Rewind to the very beginning of the title.
-+    //
-+    // demux_disc.c reset_pts() feeds bd_tell_time() into p->base_time and then
-+    // rebases every packet with `delta = -p->base_dts + p->base_time`, so a
-+    // non-zero base_time shifts the whole timeline: the first packet lands at
-+    // ~12.7 s and playback starts mid-title ("reset to time: 12.716444").
-+    //
-+    // This call also initialises libbluray's playback state. Without it,
-+    // seeking misbehaves on some titles (the position never advances past the
-+    // first clip, so every seek target collapses onto the same value).
-+    if (b->bd)
-+        bd_seek_time(b->bd, 0);
-+
-     if (!bd_select_angle(bd, b->opts->angle - 1))
-         MP_WARN(s, "Couldn't select angle '%d'.\n", b->opts->angle - 1);
- 
 @@ -620,6 +719,15 @@ static int bdmv_dir_stream_open(stream_t *stream)
      if (!path)
          goto unsupported;
