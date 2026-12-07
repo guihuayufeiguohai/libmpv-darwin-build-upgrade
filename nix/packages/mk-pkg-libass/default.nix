@@ -12,6 +12,9 @@ let
   callPackage = pkgs.lib.callPackageWith { inherit pkgs os arch; };
   nativeFile = callPackage ../../utils/native-file/default.nix { };
   crossFile = callPackage ../../utils/cross-file/default.nix { };
+  # autotools (via unstable-external_project) needs ar/ranlib on PATH to build
+  # libtool convenience archives; the cross-file [binaries] does not help it.
+  xctoolchainBinutils = callPackage ../../utils/xctoolchain/binutils.nix { };
   fribidi = callPackage ../mk-pkg-fribidi/default.nix { };
   harfbuzz = callPackage ../mk-pkg-harfbuzz/default.nix { };
   freetype = callPackage ../mk-pkg-freetype/default.nix { };
@@ -47,6 +50,7 @@ pkgs.stdenvNoCC.mkDerivation {
     pkgs.meson
     pkgs.ninja
     pkgs.pkg-config
+    xctoolchainBinutils
   ];
   buildInputs = [
     fribidi
