@@ -85,6 +85,13 @@ let
     sed -i "s|find_library('glslang', required: required, static: static)|find_library('glslang', required: required, static: static, dirs: vulkan_lib_dirs)|" $src/src/glsl/meson.build
     sed -i "s|find_library('glslang-default-resource-limits', required: false)|find_library('glslang-default-resource-limits', required: false, static: true, dirs: [get_option('vulkan-sdk') / 'lib'])|" $src/src/glsl/meson.build
 
+    # 7.387.0 removed the PQ black-level pin in pl_color_space_nominal_luma_ex
+    # (now "respects" the mastering-display min_luma metadata). On the EDR
+    # passthrough path a non-zero min_luma lifts the black point -> washed-out
+    # HDR10/Dolby Vision. Restore 7.360's behavior: PQ maps to absolute black,
+    # matching native Dolby players.
+    patch -p1 -d $src <${./libplacebo-7.387-pq-black.patch}
+
     cp -r $src $out
   '';
 in

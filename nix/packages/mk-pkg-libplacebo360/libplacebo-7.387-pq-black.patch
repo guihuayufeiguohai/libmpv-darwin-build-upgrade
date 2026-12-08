@@ -1,0 +1,24 @@
+Subject: [PATCH] libplacebo: force PQ black level to absolute black
+
+libplacebo 7.387 removed the line that pins PQ sources (HDR10 + Dolby
+Vision, both use the PQ ST.2084 transfer) to absolute black regardless of
+the mastering-display min_luma metadata. Respecting a non-zero min_luma
+lifts the black point, which shows up as a washed-out/grey picture on the
+EDR passthrough path (HDR output without tone mapping). Native Dolby
+players and libplacebo 7.360 both map DV source_min_pq to display black,
+so restoring this is the correct fix for the 0.42 upgrade regression.
+
+---
+--- a/src/colorspace.c
++++ b/src/colorspace.c
+@@ -900,6 +900,10 @@
+     min_luma = min_luma ? PL_CLAMP(min_luma, hdr_min, hdr_max) : 0;
+     if ((max_luma && min_luma >= max_luma) || min_luma >= hdr_max)
+         min_luma = max_luma = 0; // sanity
++
++    // PQ is always scaled down to absolute black, ignoring HDR metadata
++    if (csp->transfer == PL_COLOR_TRC_PQ)
++        min_luma = hdr_min;
+ 
+     // Baseline/fallback metadata, inferred entirely from the colorspace
+     // description and built-in default assumptions
